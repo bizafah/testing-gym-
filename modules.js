@@ -5,7 +5,7 @@ const choices = (values, name = 'All statuses') =>
   select('filter', [['', name], ...values], filter, 'Filter by status');
 const matchMember = (id) =>
   !query ||
-  [memberText(member(id)), member(id)?.email, member(id)?.phone]
+  [memberText(member(id)), member(id)?.loginId, formatMemberId(member(id)?.loginId), member(id)?.phone]
     .join(' ')
     .toLowerCase()
     .includes(query.toLowerCase());
@@ -54,7 +54,7 @@ function members() {
         'Search members',
       ) +
         dataTable(['Member', 'Billing', 'Status', 'Next fee / expiry', 'Phone', ''], list, (m) => [
-          personLink(m.id, '#' + m.id),
+          personLink(m.id, m.loginId ? 'ID ending ' + m.loginId.slice(-4) : '#' + m.id),
           esc(billingLabel(m)),
           pill(status(m)),
           billingDate(m),
@@ -99,7 +99,9 @@ function editMember(id) {
     ['phone', 'Phone number', 'tel', m.phone],
     ...(owner()
       ? [
-          ['email', 'Email address', 'email', m.email],
+          ...(creating && isAdmin()
+            ? [note('A private member ID is generated when you save. No email is required.')]
+            : []),
           ...(creating
             ? createBilling
             : [
@@ -124,14 +126,13 @@ function editMember(id) {
     list,
     creating ? 'Add member' : 'Save changes',
     (d) => {
-      if (d.email && db.members.some((x) => x.id != id && x.email.toLowerCase() === d.email.toLowerCase()))
-        throw Error('A member already uses this email address.');
       query = filter = '';
       pageNum = 0;
       return commit(
         owner() ? 'member' : 'profile',
         { ...d, id },
         creating ? 'Member added' : 'Profile updated',
+        creating && isAdmin() ? (_, result) => showMemberId(result.addedMember) : null,
       );
     },
     '',
@@ -202,10 +203,56 @@ function logProgress(id) {
     },
   );
 }
+function showMemberId(id) {
+  const m = member(id);
+  if (!m?.loginId || !isAdmin()) return;
+  modal(
+    'Member login',
+    '<div class="memberTicket"><div>' +
+      person(m, billingLabel(m), 46) +
+      '</div>' +
+      '<label class="field">Member ID<input id="issuedId" value="' +
+      esc(formatMemberId(m.loginId)) +
+      '" readonly></label>' +
+      (m.starter ? '<p>Starting password <strong>0000</strong></p>' : '<p>Personal password set</p>') +
+      note(
+        'Share this ID privately. Select Member on the sign-in page. A password can be changed under My profile.',
+      ) +
+      '<div class="footer">' +
+      btn('Reissue ID', 'reissueMember:' + m.id, 'RefreshCw') +
+      primary('Copy ID', 'copyMemberId', 'Copy') +
+      '</div></div>',
+  );
+}
+async function copyMemberId() {
+  const input = $('#issuedId');
+  if (!input) return;
+  try {
+    await navigator.clipboard.writeText(input.value);
+    toast('Member ID copied');
+  } catch {
+    input.focus();
+    input.select();
+    toast('Copy the selected ID.');
+  }
+}
+function reissueMember(id) {
+  const m = member(id);
+  if (!m || !isAdmin()) return;
+  confirmBox(
+    'Reissue member login',
+    'Confirm ' +
+      m.name +
+      '’s identity first. This replaces the current ID, signs the member out and resets their password to 0000. Payments and attendance will stay in place.',
+    'Reissue ID',
+    () => commit('reissueMember', { member: +id }, '', () => showMemberId(id)),
+    true,
+  );
+}
 function profileInfo(m) {
   return (
     '<div class="profileTop">' +
-    person(m, '#' + m.id + ' · ' + billingLabel(m), 55) +
+    person(m, 'Record #' + m.id + ' · ' + billingLabel(m), 55) +
     pill(status(m)) +
     '</div>'
   );
@@ -227,11 +274,14 @@ function profile(id, t = 'Overview') {
       (isAdmin() ? btn('Message', 'compose:' + id, 'Mail') : '') +
       btn('Manage billing', 'managePlan:' + id, 'IdCard') +
       btn('QR pass', 'qr:' + id, 'QrCode') +
-      (isAdmin() ? accessButton(m, 'member') + ib('Archive member', 'Trash2', 'deleteMember:' + id) : ''),
+      (isAdmin()
+        ? btn('Member login', 'memberLogin:' + id, 'KeyRound') +
+          ib('Archive member', 'Trash2', 'deleteMember:' + id)
+        : ''),
   );
   let body =
     details([
-      ['Email', m.email],
+      ...(m.loginId ? [['Member ID', formatMemberId(m.loginId)]] : []),
       ['Phone', m.phone],
       ['Member since', displayDate(m.joined)],
       [isMonthly(m) ? 'Next fee due' : 'Expires', billingDate(m)],
@@ -298,12 +348,11 @@ function myProfile() {
     card(
       profileInfo(m) +
         details([
-          ['Email', m.email],
           ['Phone', m.phone],
           ['Member since', displayDate(m.joined)],
           ['Fitness goal', m.goal],
           ['Gym', db.gym.name],
-          ['Member ID', '#' + m.id],
+          ['Member ID', formatMemberId(m.loginId)],
         ]),
     ) +
     section(
@@ -869,11 +918,12 @@ function payments() {
   );
 }
 function payment(id, mid) {
+  if (!db.members.length) return toast('Add a member before recording a payment.');
   const x = get(db.payments, id) || {};
   form(
     id ? 'Correct payment' : 'Record payment',
     [
-      memberField(mid || x.member),
+      paymentMemberList(mid || x.member),
       ['label', 'Description', 'text', x.label || 'Membership fee', '', true],
       ['amount', 'Amount (' + currency() + ')', 'number', x.amount, 'min="0.01" step="0.01"'],
       ['date', 'Payment date', 'date', x.date || today, 'max="' + today + '"'],
@@ -1505,7 +1555,7 @@ const managementActions = {
   },
   exportVisits: () =>
     csv('Attendance', [
-      ['Member ID', 'Name', 'Date', 'Check-in', 'Check-out'],
+      ['Record number', 'Name', 'Date', 'Check-in', 'Check-out'],
       ...getAttendance().map((x) => [x.member, member(x.member)?.name, x.date, x.start, x.end]),
     ]),
   exportPayments: () =>

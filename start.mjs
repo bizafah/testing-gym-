@@ -3,9 +3,9 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import config from './config.js';
-import api from './gym.js';
+import api from './api/gym.js';
 import { readSettings } from './settings.js';
-import { home, site } from './pages.js';
+import { home, site, assets } from './pages.js';
 const settings = readSettings(config);
 const index = await home(settings);
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
@@ -43,12 +43,7 @@ const server = createServer(async (req, res) => {
         res.end(index);
         return;
       }
-      if (
-        settings.state === 'active' &&
-        /^\/(?:account|fonts|styles)\.css$|^\/(?:backend|charts|data|database|icons|layout|modules|notifications|qrcode|theme|supabase)\.js$/.test(
-          path,
-        )
-      ) {
+      if (settings.state === 'active' && assets.includes(path.slice(1)) && path.startsWith('/')) {
         const bytes = await readFile(join(site, path.slice(1)));
         res.writeHead(200, { 'Content-Type': types[extname(path)] + '; charset=utf-8' });
         res.end(bytes);

@@ -81,7 +81,7 @@ const baseActions = {
     modal(
       'My account',
       person(accountUser(), db.gym.name, 52) +
-        note(authEmail) +
+        note(role === 'member' ? formatMemberId(selfMember().loginId) : authEmail) +
         (role !== 'staff' ? row(icon('User') + settings, icon('ChevronRight'), 'go:' + settings) : '') +
         row(icon('KeyRound') + 'Change password', icon('ChevronRight'), 'password') +
         row(icon('LogOut') + 'Sign out', icon('ChevronRight'), 'signout'),
@@ -147,7 +147,13 @@ function renderPage() {
     ...(typeof managementPages === 'undefined' ? {} : managementPages),
     ...(typeof engagementPages === 'undefined' ? {} : engagementPages),
   };
-  $('#content').innerHTML = pages[page]();
+  const reminder =
+    role === 'member' && selfMember()?.starter && (page === 'Dashboard' || page === 'My profile')
+      ? '<div class="starterNotice"><span>Your starting password is still in use. Choose a private password to protect your account.</span>' +
+        link('Change password', 'password') +
+        '</div>'
+      : '';
+  $('#content').innerHTML = reminder + pages[page]();
   document.title = page + ' · ' + db.gym.name;
 }
 document.addEventListener('click', (e) => {

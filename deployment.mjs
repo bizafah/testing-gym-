@@ -1,3 +1,4 @@
+import { assets } from './pages.js';
 // Uses temporary directories. Never edits your config or calls your Supabase project.
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -42,28 +43,15 @@ try {
     'vercel.json',
     'index.html',
     'notice.html',
-    'account.css',
-    'fonts.css',
-    'styles.css',
-    'backend.js',
-    'charts.js',
-    'data.js',
-    'database.js',
-    'icons.js',
-    'layout.js',
-    'modules.js',
-    'notifications.js',
-    'qrcode.js',
-    'theme.js',
-    'supabase.js',
-    'gateway.js',
-    'pages.js',
     'settings.js',
-    'gym.js',
+    'pages.js',
+    'gateway.js',
+    ...assets,
+    'api',
     'build.mjs',
     'start.mjs',
   ])
-    await cp(join(root, part), join(work, part));
+    await cp(join(root, part), join(work, part), { recursive: true });
   for (const bad of [undefined, 0, 'false', null, 'true', 1]) {
     assert.equal(readSettings({ ...config, activate: bad }).state, 'invalid');
   }
@@ -89,26 +77,7 @@ try {
     const result = await gateway(request(), config, upstream);
     assert.match(result.headers.get('cache-control'), /no-store/);
     if (activate) {
-      assert.deepEqual(
-        files,
-        [
-          'account.css',
-          'backend.js',
-          'charts.js',
-          'data.js',
-          'database.js',
-          'fonts.css',
-          'icons.js',
-          'index.html',
-          'layout.js',
-          'modules.js',
-          'notifications.js',
-          'qrcode.js',
-          'styles.css',
-          'supabase.js',
-          'theme.js',
-        ],
-      );
+      assert.deepEqual(files, ['index.html', ...assets].sort());
       assert.match(html, /firstproject1.supabase.co\/auth\/v1\//);
       assert.ok(!html.includes('project-placeholder'));
       assert.equal((await status.json()).gymName, config.gymName);
@@ -123,7 +92,7 @@ try {
       assert.ok(!(await status.text()).includes(config.supabaseKey));
     }
     // Start a fresh module graph as the platform would for this build.
-    const endpoint = pathToFileURL(join(work, 'gym.js')).href;
+    const endpoint = pathToFileURL(join(work, 'api/gym.js')).href;
     execFileSync(
       process.execPath,
       [

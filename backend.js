@@ -1,5 +1,6 @@
 'use strict';
-// Supabase handles authentication directly. Gym operations go through /api/gym.
+// Owner and staff use Supabase Auth. Member operations use the HttpOnly session cookie.
+let memberSession = false;
 let client, project;
 let switchingSite = false;
 function reloadSite() {
@@ -52,34 +53,53 @@ function errorText(e) {
     return 'Connection interrupted. Refresh to verify the latest records before retrying.';
   return messages[e.code] || e.message || 'Something went wrong. Refresh and try again.';
 }
-async function rpc(action, payload = {}, revision = null) {
-  const {
-    data: { session },
-    error,
-  } = await client.auth.getSession();
-  if (error) throw error;
-  if (!session) throw Error('Please sign in again.');
+async function rpc(action, payload = {}, revision = null, memberMode = memberSession) {
+  const headers = { 'Content-Type': 'application/json', 'X-Repflow-Project': project.ref };
+  if (!memberMode) {
+    const {
+      data: { session },
+      error,
+    } = await client.auth.getSession();
+    if (error) throw error;
+    if (!session) throw Error('Please sign in again.');
+    headers.Authorization = 'Bearer ' + session.access_token;
+  }
   const response = await fetch('/api/gym', {
     method: 'POST',
     cache: 'no-store',
+    credentials: 'same-origin',
     signal: AbortSignal.timeout(30000),
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + session.access_token,
-      'X-Repflow-Project': project.ref,
-    },
-    body: JSON.stringify({ action, payload, expected_revision: revision }),
+    headers,
+    body: JSON.stringify({
+      action,
+      payload,
+      expected_revision: revision,
+      portal: memberMode ? 'member' : 'staff',
+      memberContext: memberMode ? SELF : null,
+    }),
   });
   const data = await response.json();
   if (!response.ok) {
-    if (['PAUSED', 'SETUP', 'CHANGED'].includes(data.code)) reloadSite();
+    if (['PAUSED', 'SETUP', 'CHANGED', 'MEMBER_CHANGED'].includes(data.code)) reloadSite();
+    if (data.code === 'MEMBER_SESSION' && memberMode) {
+      signedOut();
+      showAccount('member', data.message, true);
+    }
     throw data;
   }
-  if (!data) throw Error('No response from the Repflow database.');
+  if (!data) throw Error('No response from the gym database.');
   return data;
 }
+function openMember(data) {
+  if (data.role !== 'member' || !data.self) throw Error('Member sign-in failed.');
+  clearWorkspace();
+  memberSession = true;
+  userId = 'member:' + data.self;
+  authEmail = '';
+  showState(data, true);
+}
 function showState(data, reset = false) {
-  if (data.version !== 2) throw Error('Install this gym’s current SQL file in its Supabase project first.');
+  if (data.version !== 4) throw Error('Install this gym’s current SQL file in its Supabase project first.');
   if (data.role === 'new') {
     maySetUp = data.canSetup === true;
     db = null;
@@ -117,6 +137,7 @@ function clearWorkspace() {
   $('#toast').className = '';
 }
 function signedOut(msg = '') {
+  memberSession = false;
   clearWorkspace();
   authEmail = userId = '';
   maySetUp = false;
@@ -124,6 +145,15 @@ function signedOut(msg = '') {
   showAccount('signin', msg);
 }
 async function signOut() {
+  if (memberSession) {
+    try {
+      await rpc('logout');
+      signedOut();
+    } catch (error) {
+      if (memberSession) toast(errorText(error));
+    }
+    return;
+  }
   const { error } = await client.auth.signOut({ scope: 'local' });
   if (error) {
     toast(error.message);
@@ -167,7 +197,7 @@ async function commit(action, payload, message, after) {
     delete result.invite;
     closeModal();
     showState(result);
-    if (after) after(token);
+    if (after) after(token, result);
     if (message) toast(message);
   } catch (e) {
     if (epoch !== sessionEpoch) return;
@@ -234,7 +264,8 @@ function accessButton(record, kind) {
   );
 }
 function inviteUser(kind, id) {
-  const target = kind === 'staff' ? get(db.staff, id) : member(id);
+  if (kind !== 'staff') return;
+  const target = get(db.staff, id);
   const payload = { [kind]: +id };
   if (target.linked) {
     confirmBox(
@@ -288,13 +319,24 @@ function password() {
     'Change password',
     [
       ['old', 'Current password', 'password', '', 'autocomplete="current-password"', true],
-      ['next', 'New password', 'password', '', 'minlength="8" autocomplete="new-password"'],
+      [
+        'next',
+        'New password',
+        'password',
+        '',
+        'minlength="8" autocomplete="new-password" placeholder="At least 8 characters"',
+      ],
       ['confirm', 'Confirm password', 'password', '', 'minlength="8" autocomplete="new-password"'],
     ],
     'Update password',
     async (d) => {
       if (d.next !== d.confirm) throw Error('The two new passwords must match.');
       if (d.old === d.next) throw Error('Choose a different password.');
+      if (memberSession) {
+        if (new TextEncoder().encode(d.next).length > 72)
+          throw Error('Use at most 72 bytes in the new password.');
+        return commit('password', { old: d.old, next: d.next }, 'Password updated');
+      }
       const login = await client.auth.signInWithPassword({ email: authEmail, password: d.old });
       if (login.error) throw login.error;
       const { error } = await client.auth.updateUser({ password: d.next });
@@ -328,11 +370,27 @@ function showAccount(mode, notice = '', failed = false) {
       'Sign in to ' + project.gymName + '.',
       [email, pass],
       'Sign in',
-      'Have an invitation? ' + next('Create account', 'signup'),
+      'Staff invitation? ' + next('Create account', 'signup'),
+    ],
+    member: [
+      'Member sign in',
+      'Use the Member ID provided by ' + project.gymName + '.',
+      [
+        [
+          'memberId',
+          'Member ID',
+          'text',
+          '',
+          'maxlength="32" autocomplete="username" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX"',
+        ],
+        ['password', 'Password', 'password', '', 'autocomplete="current-password" maxlength="72"'],
+      ],
+      'Sign in',
+      'Forgot your login? Ask your gym owner for a new member ID.',
     ],
     signup: [
       'Create account',
-      'Members and staff should use their invitation email. Owners with a Supabase Auth account can sign in directly.',
+      'For invited staff only. Members sign in with the ID provided by the gym.',
       [email, pass],
       'Create account',
       signIn,
@@ -424,6 +482,15 @@ function showAccount(mode, notice = '', failed = false) {
         ? next('Set up this gym', 'createGym', 'btn primary')
         : next('Join a gym', 'accept', 'btn primary')
       : '';
+  const switcher = ['signin', 'member'].includes(mode)
+    ? '<div class="loginSwitch" role="group" aria-label="Choose login">' +
+      '<button type="button" data-account="signin" aria-pressed="' +
+      (mode === 'signin') +
+      '">Owner / Staff</button>' +
+      '<button type="button" data-account="member" aria-pressed="' +
+      (mode === 'member') +
+      '">Member</button></div>'
+    : '';
   document.title = title + ' · ' + project.gymName;
   const logo =
     '<div class="authBrand"><img src="' + $('link[rel="icon"]').href + '" width="42" alt="">Repflow</div>';
@@ -440,6 +507,7 @@ function showAccount(mode, notice = '', failed = false) {
     '</h1><p class="note">' +
     esc(sub) +
     '</p>' +
+    switcher +
     '<form id="authForm">' +
     fields(inputs) +
     (mode === 'signin' ? next('Forgot password?', 'forgot') : '') +
@@ -468,6 +536,7 @@ async function openSession(session) {
     signedOut();
     return;
   }
+  memberSession = false;
   if (userId !== session.user.id) clearWorkspace();
   userId = session.user.id;
   authEmail = session.user.email;
@@ -490,6 +559,10 @@ async function handleAccount(e) {
   submit.disabled = true;
   $('#authStatus').textContent = '';
   try {
+    if (mode === 'member') {
+      openMember(await rpc('login', { memberId: d.memberId.trim(), password: d.password }, null, true));
+      return;
+    }
     if (mode === 'retry') {
       await loadDashboard(true);
       return;
@@ -532,7 +605,14 @@ async function handleAccount(e) {
   }
 }
 document.addEventListener('DOMContentLoaded', async () => {
-  Object.assign(baseActions, { invite: inviteUser, disconnect: inviteUser, copyInvite });
+  Object.assign(baseActions, {
+    invite: inviteUser,
+    disconnect: inviteUser,
+    copyInvite,
+    memberLogin: showMemberId,
+    copyMemberId,
+    reissueMember,
+  });
   document.addEventListener('submit', handleAccount);
   document.addEventListener('click', (e) => {
     const key = e.target.closest('[data-account]')?.dataset.account;
@@ -547,11 +627,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch {
     if (!switchingSite)
       $('#app').innerHTML =
-        '<div class="authMain"><div class="authContent"><h1>Unable to open this gym</h1><p>Check your connection, then reload the page. For local testing, use node start.mjs.</p><a href="/">Try again</a></div></div>';
+        '<div class="authMain"><div class="authContent"><h1>Unable to open this gym</h1><p>Check your connection and try again. If this continues, ask the gym to check its /api/gym deployment.</p><a href="/">Try again</a></div></div>';
     return;
   }
   showAccount('loading');
   client.auth.onAuthStateChange((event, session) => {
+    if (memberSession) return;
     if (event === 'SIGNED_OUT') signedOut();
     if (event === 'PASSWORD_RECOVERY') {
       recoveryMode = true;
@@ -563,9 +644,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   try {
     const { data, error } = await client.auth.getSession();
     if (error) throw error;
-    await openSession(data.session);
+    if (!data.session && project.memberSession && !recoveryMode) {
+      const state = await rpc('load', {}, null, true);
+      openMember(state);
+    } else await openSession(data.session);
   } catch (e) {
-    showAccount('signin', errorText(e), true);
+    if (e.code !== 'MEMBER_SESSION') showAccount('signin', errorText(e), true);
   }
   setInterval(pollUpdates, 45000);
   document.addEventListener('visibilitychange', pollUpdates);

@@ -1,4 +1,4 @@
--- RepFlow 3. Run once in the SQL Editor of this gym's Supabase project.
+-- RepFlow 4. Run once in the SQL Editor of this gym's Supabase project.
 -- Fresh project: first manually create and confirm the owner's account in
 -- Authentication > Users. Verify that it is the ONLY user before running this file.
 -- Existing installation: preserve the linked owner and existing gym records.
@@ -48,7 +48,7 @@ create table if not exists repflow.members (
  gym bigint not null references repflow.gyms,
  id bigint generated always as identity (start with 1001), primary key(gym,id),
  name varchar(60) not null check(btrim(name)<>''),
- email varchar(254) not null check(position('@' in email)>1),
+ email varchar(254) check(position('@' in email)>1),
  phone varchar(60) not null, photo text default '', goal varchar(500) default '',
  plan bigint not null, foreign key(gym,plan) references repflow.plans,
  joined date not null, expires date not null check(expires>=joined),
@@ -276,6 +276,58 @@ create unique index if not exists monthly_fee_once on repflow.payments(gym,membe
 create index if not exists monthly_pending_dates on repflow.members(gym,next_due)
  where not archived and state='Active' and next_due is not null;
 
+-- Separate member access from owner/staff Auth and from public check-in numbers.
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
+-- Existing Supabase projects may have installed pgcrypto in another schema.
+do $block$
+declare ns text;
+begin
+ select n.nspname into strict ns from pg_extension e join pg_namespace n on n.oid=e.extnamespace where e.extname='pgcrypto';
+ execute format($ddl$
+  create or replace function repflow.password_hash(pass text, salt text default null) returns text
+  language sql volatile set search_path='' as $func$
+    select %1$I.crypt(pass,coalesce(salt,%1$I.gen_salt('bf',10)))
+  $func$ $ddl$,ns);
+ execute format($ddl$
+  create or replace function repflow.random_bytes(n integer) returns bytea
+  language sql volatile set search_path='' as $func$ select %I.gen_random_bytes(n) $func$ $ddl$,ns);
+end $block$;
+create or replace function repflow.new_member_id() returns text language plpgsql volatile set search_path='' as $$
+declare seed bytea:=repflow.random_bytes(16); value text:='';
+begin
+ for idx in 0..15 loop
+   value:=value||substr('23456789ABCDEFGHJKLMNPQRSTUVWXYZ',1+(get_byte(seed,idx)%32),1);
+ end loop;
+ return value;
+end $$;
+alter table repflow.members alter column email drop not null;
+create table if not exists repflow.member_access(
+ gym bigint not null, member bigint not null, primary key(gym,member),
+ foreign key(gym,member) references repflow.members(gym,id) on delete cascade,
+ login_id text not null unique default repflow.new_member_id(),
+ pass_hash text, attempts integer not null default 0, locked_until timestamptz,
+ session_digest bytea unique, expires_at timestamptz,
+ read_items text[] not null default '{}'
+);
+-- Null pass_hash is the starter state. Only the agreed initial password works then.
+-- Existing records get an ID once. Re-running the installer preserves passwords.
+insert into repflow.member_access(gym,member,read_items)
+ select m.gym,m.id,array(select r.item from repflow.reads r join repflow.accounts a on a.uid=r.uid
+                         where a.gym=m.gym and a.member=m.id)
+ from repflow.members m where not m.archived on conflict(gym,member) do nothing;
+create or replace function repflow.member_credentials() returns trigger language plpgsql set search_path='' as $$
+begin
+ if tg_op='INSERT' then
+   insert into repflow.member_access(gym,member) values(new.gym,new.id);
+ elsif new.archived or new.state<>'Active' then
+   update repflow.member_access set session_digest=null,expires_at=null where gym=new.gym and member=new.id;
+ end if;
+ return new;
+end $$;
+create or replace trigger member_credentials after insert or update of state,archived on repflow.members
+ for each row execute function repflow.member_credentials();
+
 -- Deny direct client queries. All access goes through the role-filtered API below.
 do $$
 declare t text;
@@ -319,13 +371,14 @@ declare
  result jsonb; k text;
 begin
  select jsonb_build_object(
-   'version',2, 'gym', case when boss then to_jsonb(x) else to_jsonb(x)-'owner'-'photo' end,
+   'version',4, 'gym', case when boss then to_jsonb(x) else to_jsonb(x)-'owner'-'photo' end,
    'role',a.role,'self',me,'staffId',a.staff,'permissions',rights,'today',d,
    'rules',(select to_jsonb(t)-'gym' from rules t where gym=g),
    'plans',(select jsonb_agg(to_jsonb(t)-'gym' order by id) from plans t where gym=g),
    'members',(select jsonb_agg(
-     case when directory or id=me then (to_jsonb(t)-'gym')||jsonb_build_object('linked',exists(
-       select from accounts y where y.gym=g and y.member=t.id))
+     case when directory or id=me then (to_jsonb(t)-'gym'-'email') ||
+       case when boss or id=me then coalesce((select jsonb_build_object('loginId',c.login_id,'starter',c.pass_hash is null)
+           from member_access c where c.gym=t.gym and c.member=t.id),'{}'::jsonb) else '{}'::jsonb end
      else jsonb_build_object('id',id,'name',name,'plan',plan,'joined',joined,'expires',expires,'state',state,
        'monthly_fee',case when billing or reports then monthly_fee end,'next_due',case when billing then next_due end,
        'code',case when rewards then code end) end order by id desc)
@@ -347,7 +400,8 @@ begin
    'messages',(select jsonb_agg(to_jsonb(t)-'gym' order by id desc) from messages t where gym=g and (boss or (me is not null and (member is null or member=me)))),
    'activity',(select jsonb_agg(to_jsonb(t)-'gym' order by id desc) from
      (select * from activity where gym=g and (boss or member=me) order by id desc limit 60) t),
-   'read',(select jsonb_agg(item) from reads where uid=a.uid),
+   'read',case when me is not null then (select to_jsonb(c.read_items) from member_access c where c.gym=g and c.member=me)
+                else (select jsonb_agg(item) from reads where uid=a.uid) end,
    'equipment',(select jsonb_agg(to_jsonb(t)-'gym' order by id desc) from equipment t where gym=g and (boss or 'Equipment'=any(rights))),
    'classes',(select jsonb_agg((to_jsonb(c)-'gym')||jsonb_build_object(
      'time',to_char(c.time,'HH24:MI'),
@@ -557,11 +611,17 @@ begin
  end if;
  if op in ('payment','expense','metric') and dt>d then raise exception 'Choose a date up to today.'; end if;
  case op
+ when 'reissueMember' then
+   if a.role<>'owner' or mid is null then raise exception 'Access denied.'; end if;
+   update member_access set login_id=new_member_id(),pass_hash=null,session_digest=null,expires_at=null,
+      attempts=0,locked_until=null where gym=g and member=mid;
+   if not found then raise exception 'Member unavailable.'; end if;
+   ev:='Member sign-in reissued'; needed:='Members';
  when 'invite','disconnect' then
+   if mid is not null then raise exception 'Members sign in with a member ID.'; end if;
    sid:=(b->>'staff')::bigint;
    if num_nonnulls(mid,sid)<>1 then raise exception 'Choose one account.'; end if;
-   if sid is not null then select email into linked_email from staff where gym=g and id=sid and active;
-   else linked_email:=m.email; end if;
+   select email into linked_email from staff where gym=g and id=sid and active;
    delete from invites where gym=g and (member=mid or staff=sid);
    if op='disconnect' then
      delete from accounts where gym=g and (member=mid or staff=sid);
@@ -620,8 +680,8 @@ begin
      end if;
      if b->>'billing'='monthly' then
        if pid is not null then raise exception 'Choose a fee or a plan, not both.'; end if;
-       insert into members(gym,name,phone,email,goal,joined,photo,monthly_fee,billing_day,next_due)
-       values(g,who,b->>'phone',mail,b->>'goal',start_date,pic,rate,extract(day from first_due),first_due) returning id into mid;
+       insert into members(gym,name,phone,goal,joined,photo,monthly_fee,billing_day,next_due)
+       values(g,who,b->>'phone',b->>'goal',start_date,pic,rate,extract(day from first_due),first_due) returning id into mid;
        perform accrue(g,d);
        if charge<>'Pending' then
          update payments set status='Paid',method=charge where gym=g and member=mid and monthly_due=d;
@@ -631,10 +691,11 @@ begin
      else
        if coalesce(b->>'billing','plan')<>'plan' or pid is null or rate is not null
          then raise exception 'Choose a plan or select a custom monthly fee.'; end if;
-       insert into members(gym,plan,name,phone,email,goal,joined,expires,photo)
-        values(g,pid,who,b->>'phone',mail,b->>'goal',start_date,start_date,pic) returning id into mid;
+       insert into members(gym,plan,name,phone,goal,joined,expires,photo)
+        values(g,pid,who,b->>'phone',b->>'goal',start_date,start_date,pic) returning id into mid;
        perform membership(g,mid,pid,d,'Joined',charge,0,null,null);
      end if;
+     response:=jsonb_build_object('addedMember',mid);
    else
      mid:=i;
      select * into strict m from members where gym=g and id=i and not archived;
@@ -645,10 +706,7 @@ begin
        update members set monthly_fee=rate where gym=g and id=mid;
        insert into changes(gym,member,date,action,monthly_fee) values(g,mid,d,'Rate changed',rate);
      end if;
-     if exists(select from accounts x join members y on y.gym=x.gym and y.id=x.member where x.gym=g and x.member=i and y.email<>mail)
-       then raise exception 'Disconnect the member login before changing its email.'; end if;
-     delete from invites where gym=g and member=i and email<>mail;
-     update members set name=who,phone=b->>'phone',email=mail,goal=b->>'goal',photo=coalesce(pic,photo),state=b->>'state'
+     update members set name=who,phone=b->>'phone',goal=b->>'goal',photo=coalesce(pic,photo),state=b->>'state'
        where gym=g and id=i and not archived;
      if not found then raise exception 'Member unavailable.'; end if;
      ev:='Updated profile';
@@ -856,7 +914,7 @@ begin
  return response;
 end $$;
 
--- The only privileged entry point. The session determines the gym and identity.
+-- The owner and staff entry point. The session determines the gym and identity.
 -- A row lock and revision check serialize writes and prevent stale form overwrites.
 create or replace function repflow.run(op text,b jsonb,expected bigint)
 returns jsonb language plpgsql security definer set search_path='' as $$
@@ -870,7 +928,7 @@ begin
  if mail is null then raise exception 'Confirm your email before signing in.'; end if;
  select gym into g from repflow.accounts where uid=u;
  if not found then
-   if op='load' then return jsonb_build_object('role','new','version',2,'canSetup',
+   if op='load' then return jsonb_build_object('role','new','version',4,'canSetup',
        exists(select from repflow.installation where owner_uid=u) and not exists(select from repflow.gyms)); end if;
    if op='createGym' then
      perform 1 from repflow.installation where owner_uid=u for update;
@@ -884,12 +942,12 @@ begin
      insert into repflow.accounts(uid,gym,role) values(u,g,'owner');
      insert into repflow.rules(gym) values(g);
    elsif op='accept' then
-     select gym into g from repflow.invites where token=(b->>'token')::uuid and email=mail;
+     select gym into g from repflow.invites where staff is not null and token=(b->>'token')::uuid and email=mail;
      perform 1 from repflow.gyms where id=g for update;
-     delete from repflow.invites where gym=g and token=(b->>'token')::uuid and expires>now() and email=mail returning * into iv;
+     delete from repflow.invites where staff is not null and gym=g and token=(b->>'token')::uuid and expires>now() and email=mail returning * into iv;
      if not found then raise exception 'Check your invite code, email address and expiry.'; end if;
      insert into repflow.accounts(uid,gym,role,member,staff)
-       values(u,g,case when iv.member is not null then 'member' else 'staff' end,iv.member,iv.staff);
+       values(u,g,'staff',null,iv.staff);
      update repflow.gyms set revision=revision+1 where id=g;
    else raise exception 'Account access changed. Sign in again.'; end if;
    op:='load';
@@ -898,6 +956,7 @@ begin
  select revision,timezone into rev,zone from repflow.gyms where id=g for update;
  select * into a from repflow.accounts where uid=u and gym=g;
  if not found then raise exception 'Account access changed. Sign in again.'; end if;
+ if a.role='member' then raise exception 'This member account has moved. Sign out and use your Member ID.'; end if;
  if a.role='staff' then
    select access into rights from repflow.staff where gym=g and id=a.staff and active;
    if not found then raise exception 'Staff access is disabled.'; end if;
@@ -919,13 +978,109 @@ begin
  return repflow.snapshot(a,rights,d)||extra;
 end $$;
 
+-- A member can only operate on the record identified by a valid session.
+-- The owner/staff API remains authenticated by Supabase Auth.
+create or replace function repflow.member_portal(op text,b jsonb,expected bigint,ticket text)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare
+ k repflow.member_access; a repflow.accounts; g bigint; rev bigint; zone text; d date;
+ handle text; digest bytea; secret text; pass text; replacement text; valid boolean;
+ invalid_login constant jsonb:='{"code":"MEMBER_LOGIN","message":"Check your member ID and password or ask the gym for help."}';
+ expired constant jsonb:='{"code":"MEMBER_SESSION","message":"Your session has ended. Sign in again."}';
+begin
+ if op is null or jsonb_typeof(b) is distinct from 'object' or octet_length(b::text)>400000 then raise exception 'Invalid request.'; end if;
+ if op='login' then
+   handle:=upper(regexp_replace(b->>'memberId','[-[:space:]]','','g'));
+   if handle is null or length(handle)<>16 then return invalid_login; end if;
+   select gym into g from repflow.member_access where login_id=handle;
+   if g is null then return invalid_login; end if;
+ else
+   if ticket is null or ticket !~ '^[0-9a-f]{64}$' then return expired; end if;
+   digest:=sha256(convert_to(ticket,'UTF8'));
+   select gym into g from repflow.member_access where session_digest=digest;
+   if g is null then return expired; end if;
+ end if;
+ -- Lock in the same order as updates by the owner. Recheck credentials under lock.
+ select revision,timezone into rev,zone from repflow.gyms where id=g for update;
+ select c.* into k from repflow.member_access c join repflow.members m on m.gym=c.gym and m.id=c.member
+ where c.gym=g and m.state='Active' and not m.archived and
+  ((op='login' and c.login_id=handle) or (op<>'login' and c.session_digest=digest and c.expires_at>clock_timestamp()))
+ for update of c;
+ if not found then return case when op='login' then invalid_login else expired end; end if;
+ if op<>'login' and b ? '_context' and b->>'_context' is distinct from k.member::text then
+   return '{"code":"MEMBER_CHANGED","message":"The signed-in member changed. Reload this page."}';
+ end if;
+ if op='logout' then
+   update repflow.member_access set session_digest=null,expires_at=null where gym=g and member=k.member;
+   return '{"signedOut":true}';
+ end if;
+ if op in ('login','password') then
+   if k.locked_until>clock_timestamp() then
+     return '{"code":"MEMBER_LIMIT","message":"Too many attempts. Wait 15 minutes before trying again."}';
+   end if;
+   pass:=case when op='login' then b->>'password' else b->>'old' end;
+   valid:=case when pass is null or octet_length(pass)>72 then false
+         when k.pass_hash is null then pass='0000'
+         else repflow.password_hash(pass,k.pass_hash)=k.pass_hash end;
+   if valid is not true then
+     update repflow.member_access set attempts=case when attempts>=4 then 0 else attempts+1 end,
+       locked_until=case when attempts>=4 then clock_timestamp()+interval '15 minutes' end
+       where gym=g and member=k.member;
+     if k.attempts>=4 then return '{"code":"MEMBER_LIMIT","message":"Too many attempts. Wait 15 minutes before trying again."}'; end if;
+     if op='password' then return '{"code":"MEMBER_LOGIN","message":"Current password is incorrect."}'; end if;
+     return invalid_login;
+   end if;
+   if op='password' then
+     replacement:=b->>'next';
+     if replacement is null or char_length(btrim(replacement))<8 or octet_length(replacement)>72 or replacement=pass
+        or replacement ~ '^0+$' then
+       raise exception 'Choose a different password of at least 8 characters and at most 72 bytes.';
+     end if;
+     k.pass_hash:=repflow.password_hash(replacement);
+     update repflow.gyms set revision=revision+1 where id=g;
+   end if;
+   secret:=encode(repflow.random_bytes(32),'hex');
+   update repflow.member_access set attempts=0,locked_until=null,pass_hash=k.pass_hash,
+    session_digest=sha256(convert_to(secret,'UTF8')),expires_at=clock_timestamp()+interval '12 hours'
+    where gym=g and member=k.member;
+   op:='load';
+ end if;
+ a.gym:=g; a.member:=k.member; a.role:='member';
+ perform set_config('TimeZone',zone,true);
+ d:=current_date;
+ if repflow.accrue(g,d)>0 then rev:=rev+1; end if;
+ if op='poll' and rev=expected then return jsonb_build_object('unchanged',true,'today',d); end if;
+ if op='read' then
+   update repflow.member_access set read_items=array(
+     select distinct item from (
+       select unnest(k.read_items) item union all
+       select x from jsonb_array_elements_text(b->'items') x where x ~ '^member[a-zA-Z0-9_-]{1,90}$'
+     ) seen limit 5000) where gym=g and member=k.member;
+ elsif op not in ('load','poll') then
+   if op not in ('profile','metric','booking','join','redeem','request') then raise exception 'Access denied.'; end if;
+   if rev is distinct from expected then raise exception 'Records changed. Review the latest data and try again.'; end if;
+   perform repflow.write_action(a,'{}',d,op,b);
+   update repflow.gyms set revision=revision+1 where id=g;
+ end if;
+ return repflow.snapshot(a,'{}',d) || case when secret is null then '{}'::jsonb else jsonb_build_object('sessionToken',secret) end;
+end $$;
+
+create or replace function public.repflow_member_api(action text,payload jsonb default '{}'::jsonb,
+ expected_revision bigint default null,session_token text default null)
+returns jsonb language sql volatile security invoker set search_path='' as $$
+ select repflow.member_portal(action,payload,expected_revision,session_token)
+$$;
+revoke all on function public.repflow_member_api(text,jsonb,bigint,text) from public,anon,authenticated;
+
 create or replace function public.repflow_api(action text,payload jsonb default '{}'::jsonb,expected_revision bigint default null)
 returns jsonb language sql volatile security invoker set search_path='' as $$
  select repflow.run(action,payload,expected_revision)
 $$;
 revoke all on all functions in schema repflow from public,anon,authenticated;
 revoke all on function public.repflow_api(text,jsonb,bigint) from public,anon,authenticated;
-grant usage on schema repflow to authenticated;
+grant usage on schema repflow to authenticated,anon;
+grant execute on function repflow.member_portal(text,jsonb,bigint,text) to anon;
+grant execute on function public.repflow_member_api(text,jsonb,bigint,text) to anon;
 grant execute on function repflow.run(text,jsonb,bigint) to authenticated;
 grant execute on function public.repflow_api(text,jsonb,bigint) to authenticated;
 -- Install an hourly job only when Supabase Cron has already been enabled.
@@ -939,7 +1094,7 @@ end $$;
 notify pgrst,'reload schema';
 commit;
 
--- A successful run returns 26 tables, 26 RLS-enabled tables, true, false.
+-- A successful run returns 27 tables, 27 RLS-enabled tables, true, false.
 select (select owner_email from repflow.installation) as gym_owner,
        exists(select from pg_catalog.pg_extension where extname='pg_cron') as cron_enabled,
        count(*) as repflow_tables,

@@ -21,3 +21,21 @@ export async function home(settings) {
     )
     .replace('GYM_NAME', () => escape(settings.gymName || 'RepFlow'));
 }
+
+// Only these client files may be served. Configuration, SQL and tests stay private.
+export const assets = [
+  'account.css',
+  'fonts.css',
+  'styles.css',
+  'backend.js',
+  'charts.js',
+  'data.js',
+  'database.js',
+  'icons.js',
+  'layout.js',
+  'modules.js',
+  'notifications.js',
+  'qrcode.js',
+  'supabase.js',
+  'theme.js',
+];

@@ -1,4 +1,5 @@
 // Install the exact same SQL, without edits, in two isolated projects.
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { PGlite } from '@electric-sql/pglite';
 import assert from 'node:assert/strict';
 import { initialize, account, call } from './verify.mjs';
@@ -9,7 +10,7 @@ try {
     ['south', 3000],
   ]) {
     const email = name + '@example.test';
-    const db = new PGlite();
+    const db = new PGlite({ extensions: { pgcrypto } });
     const entry = { db, name, amount };
     projects.push(entry);
     const buyer = await initialize(db, email);
@@ -24,7 +25,6 @@ try {
     });
     await call(db, buyer, 'member', {
       name: 'Same member',
-      email: 'member@example.test',
       phone: '555',
       billing: 'monthly',
       monthly_fee: amount,
@@ -32,14 +32,17 @@ try {
       fee: 'Pending',
     });
     entry.buyer = buyer;
-    entry.member = await account(db, 'member@example.test');
-    entry.token = (await call(db, buyer, 'invite', { member: buyer.state.members[0].id })).invite;
+    entry.member = {};
+    entry.token = buyer.state.members[0].loginId;
   }
   for (const [i, entry] of projects.entries()) {
     const { db, name, buyer, member, amount, token } = entry;
     const other = projects[1 - i];
-    await assert.rejects(call(db, member, 'accept', { token: other.token }), /invite code/i);
-    const portal = await call(db, member, 'accept', { token });
+    await assert.rejects(
+      call(db, member, 'login', { memberId: other.token, password: '0000' }),
+      /Check your member/i,
+    );
+    const portal = await call(db, member, 'login', { memberId: token, password: '0000' });
     assert.equal(portal.gym.name, name);
     assert.equal(portal.payments.length, 1);
     assert.equal(portal.payments[0].amount, amount);
@@ -50,7 +53,7 @@ try {
   assert.equal((await call(north.db, north.member)).payments[0].status, 'Paid');
   assert.equal((await call(south.db, south.member)).payments[0].status, 'Pending');
   console.log(
-    'PASS two independent databases, same member email, separate owner setup, invitations, rates and payment status',
+    'PASS two independent databases, same member name, separate owner setup, member IDs, rates and payment status',
   );
 } finally {
   for (const { db } of projects) await db.close();

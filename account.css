@@ -130,3 +130,82 @@
     width: 34px;
   }
 }
+.loginSwitch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  border-radius: 12px;
+  background: var(--soft);
+  padding: 5px;
+  margin: 25px 0 0;
+}
+.loginSwitch button {
+  color: var(--muted);
+  padding: 12px 6px;
+  font-size: 0.95rem;
+  font-weight: 650;
+  cursor: pointer;
+  border-radius: 9px;
+}
+.loginSwitch button[aria-pressed='true'] {
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 1px 5px #101b351a;
+}
+.loginSwitch button:focus-visible {
+  outline: 2px solid var(--orange);
+}
+.loginSwitch + #authForm {
+  margin-top: 22px;
+}
+#authForm input[name='memberId'],
+#issuedId {
+  font-family: ui-monospace, monospace;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+}
+.memberTicket {
+  display: grid;
+  gap: 18px;
+}
+.memberTicket .field {
+  gap: 8px;
+}
+.memberTicket input {
+  font-weight: 700;
+  font-size: clamp(15px, 4.3vw, 20px);
+  background: var(--soft);
+  padding: 15px 12px;
+}
+.memberTicket p {
+  margin: 0;
+}
+.memberTicket strong {
+  margin-left: 10px;
+  letter-spacing: 0.16em;
+}
+.memberTicket .footer {
+  margin-top: 0;
+  display: flex;
+  flex-wrap: wrap;
+}
+.starterNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  line-height: 1.55;
+  font-size: 0.9rem;
+  color: var(--text);
+  padding: 14px 18px;
+  margin: 0 0 20px;
+  border-left: 3px solid var(--orange);
+  border-radius: 10px;
+  background: var(--peach);
+}
+#editor select[name='member'] {
+  max-width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}

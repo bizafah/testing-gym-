@@ -396,7 +396,30 @@ function fields(list) {
     })
     .join('');
 }
+const formatMemberId = (id) =>
+  String(id || '')
+    .match(/.{1,4}/g)
+    ?.join('-') || '';
 const memberText = (m) => (m ? m.name + ' · #' + m.id : '');
+function paymentMemberList(id) {
+  const names = new Set();
+  const repeated = new Set();
+  for (const member of db.members) {
+    const name = member.name.trim().toLowerCase();
+    if (names.has(name)) repeated.add(name);
+    names.add(name);
+  }
+  const options = [['', 'Select a member']];
+  const sorted = [...db.members].sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
+  for (const member of sorted) {
+    const phone = member.phone?.replace(/\D/g, '');
+    const duplicate = repeated.has(member.name.trim().toLowerCase());
+    const suffix = member.loginId ? 'ID ending ' + member.loginId.slice(-4) : '#' + member.id;
+    const hint = duplicate && phone ? ' · Phone ending ' + phone.slice(-4) : '';
+    options.push([member.id, member.name + hint + ' · ' + suffix]);
+  }
+  return ['member', 'Member', options, id || '', '', true];
+}
 const memberField = (id = 0) => ['member', 'Member', 'member', id];
 function form(title, list, submit, callback, intro = '', wide = false, danger = false) {
   modal(
@@ -482,7 +505,13 @@ function searchResults(q = '') {
   const pages = navItems().filter(([t]) => matches(t));
   const people =
     can('Members') && q
-      ? db.members.filter((m) => matches(memberText(m) + ' ' + m.phone + ' ' + m.email)).slice(0, 5)
+      ? db.members
+          .filter((m) =>
+            matches(
+              memberText(m) + ' ' + m.phone + ' ' + formatMemberId(m.loginId) + ' ' + (m.loginId || ''),
+            ),
+          )
+          .slice(0, 5)
       : [];
   const classes = q ? db.classes.filter((c) => matches(c.title)).slice(0, 3) : [];
   return (

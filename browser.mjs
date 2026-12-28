@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gateway } from './gateway.js';
 import { readSettings } from './settings.js';
-import { home, site } from './pages.js';
+import { home, site, assets } from './pages.js';
 
 const config = {
   gymName: 'Power Studio',
@@ -14,14 +14,15 @@ const config = {
   supabaseKey: 'sb_publishable_TEST_PUBLISHABLE_ONLY',
   activate: true,
 };
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { PGlite } from '@electric-sql/pglite';
-import { initialize, account, call } from './verify.mjs';
+import { initialize, account, call, memberCall } from './verify.mjs';
 import assert from 'node:assert/strict';
 const { chromium } = createRequire(import.meta.url)('playwright');
-const sql = new PGlite();
+const sql = new PGlite({ extensions: { pgcrypto } });
 const buyer = await initialize(sql);
 const users = new Map([[buyer.email, buyer]]);
-for (const name of ['alice', 'coach', 'paul', 'sam']) {
+for (const name of ['coach']) {
   const person = await account(sql, name + '@example.test');
   users.set(person.email, person);
 }
@@ -50,10 +51,29 @@ await page.route('**/*', async (route) => {
     if (path === '/api/gym') {
       const request = new Request(req.url(), {
         method: req.method(),
-        headers: req.headers(),
+        headers: await req.allHeaders(),
         body: req.postData() ?? undefined,
       });
       const result = await gateway(request, config, async (address, options) => {
+        if (address === config.supabaseUrl + '/rest/v1/rpc/repflow_member_api') {
+          const params = JSON.parse(options.body);
+          assert.equal(options.headers.Authorization, undefined);
+          try {
+            const result = await memberCall(
+              sql,
+              params.action,
+              params.payload,
+              params.expected_revision,
+              params.session_token,
+            );
+            if (!result.code) responses.push(params.action);
+            if (result.role === 'member') member.state = result;
+            return Response.json(result);
+          } catch (error) {
+            console.error(error.message);
+            return Response.json({ message: error.message, code: error.code }, { status: 400 });
+          }
+        }
         assert.equal(address, config.supabaseUrl + '/rest/v1/rpc/repflow_api');
         assert.equal(options.headers.apikey, config.supabaseKey);
         const current = [...users.values()].find((u) => 'Bearer ' + u.id === options.headers.Authorization);
@@ -79,12 +99,7 @@ await page.route('**/*', async (route) => {
       return route.fulfill({ contentType: 'text/html', body: await home(readSettings(config)) });
     if (!config.activate) return route.fulfill({ status: 404 });
     const file = path === '/' ? 'index.html' : path.slice(1);
-    if (
-      !/^(?:index\.html|(?:account|fonts|styles)\.css|(?:backend|charts|data|database|icons|layout|modules|notifications|qrcode|theme|supabase)\.js)$/.test(
-        file,
-      )
-    )
-      return route.fulfill({ status: 404 });
+    if (!assets.includes(file)) return route.fulfill({ status: 404 });
     return route.fulfill({
       body: await readFile(join(site, file)),
       contentType: file.endsWith('html') ? 'text/html' : file.endsWith('js') ? 'text/javascript' : 'text/css',
@@ -127,7 +142,7 @@ async function form(values, which = '#editor') {
   for (const [name, value] of Object.entries(values)) {
     const el = page.locator(which + ' [name="' + name + '"]');
     if (typeof value === 'boolean') await el.setChecked(value);
-    else if (await el.evaluate((e) => e.tagName === 'SELECT')) await el.selectOption(value);
+    else if (await el.evaluate((e) => e.tagName === 'SELECT')) await el.selectOption(String(value));
     else await el.fill(String(value));
   }
   await click(which + ' [type=submit]');
@@ -146,7 +161,26 @@ const screenshot = async (name) => {
   if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/' + name + '.png' });
 };
 const owner = users.get('owner@example.test');
-const member = users.get('alice@example.test');
+const member = {};
+async function getId() {
+  await see('#issuedId');
+  const value = await page.locator('#issuedId').inputValue();
+  assert.match(value, /^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/);
+  await action('close');
+  return value;
+}
+async function memberLogin(memberId, password = '0000') {
+  await click('[data-account=member]');
+  assert.equal(await page.locator('#authForm input[name=email]').count(), 0);
+  await screenshot('member-sign-in');
+  await page.setViewportSize({ width: 375, height: 760 });
+  await screenshot('member-mobile');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await form({ memberId, password }, '#authForm');
+  await see('main h1');
+}
+
 try {
   await page.goto('http://localhost:8000/');
   await see('#authForm [name=email]');
@@ -156,7 +190,7 @@ try {
   await page.setViewportSize({ width: 1366, height: 840 });
   assert.match(await page.locator('body').innerText(), /Power Studio/);
   await click('[data-account=signup]');
-  await login('alice');
+  await login('coach');
   await see('[data-account=signup]');
   await click('[data-account=forgot]');
   await form({ email: 'owner@example.test' }, '#authForm');
@@ -196,11 +230,14 @@ try {
     .slice(0, 10);
   await form({
     name: 'Early Member',
-    email: 'early@example.test',
+
     phone: '555',
     monthly_fee: 4200,
     first_due: later,
   });
+  await see('#issuedId');
+  await screenshot('new-member');
+  await getId();
   assert.equal(owner.state.members[0].next_due, later);
   assert.equal(owner.state.members[0].plan, null);
   assert.equal(owner.state.payments.length, 0);
@@ -210,7 +247,8 @@ try {
   await form({ name: 'Basic', price: 59, description: 'General access' });
   await go('Dashboard');
   await action('editMember');
-  await form({ billing: 'plan', name: 'Alice Test', email: member.email, phone: '123456', goal: 'Strength' });
+  await form({ billing: 'plan', name: 'Alice Test', phone: '123456', goal: 'Strength' });
+  const aliceId = await getId();
   await go('Members');
   await see('.personlink');
   await go('Memberships');
@@ -219,9 +257,12 @@ try {
   await go('Members');
   const id = owner.state.members[0].id;
   await action('profile:' + id);
-  await action('invite:member:' + id);
-  await form({});
-  const invite = await page.locator('#inviteToken').inputValue();
+  await action('memberLogin:' + id);
+  assert.equal(await getId(), aliceId);
+  await action('profile:' + id);
+  await action('profile:' + id + ':Payments');
+  await action('payment::' + id);
+  assert.equal(await page.locator('#editor select[name=member]').inputValue(), String(id));
   await action('close');
   await go('Attendance');
   await action('checkin');
@@ -234,7 +275,16 @@ try {
   await action('close');
   await go('Payments');
   await action('payment');
-  await form({ member: id, label: 'Personal training', amount: 20 });
+  const menu = page.locator('#editor select[name=member]');
+  assert.equal(await menu.inputValue(), '');
+  assert.equal(await menu.locator('option').count(), 3);
+  assert.match(await menu.locator('option').nth(1).innerText(), /Alice Test/);
+  assert.ok((await menu.locator('option').nth(1).innerText()).includes(aliceId.slice(-4)));
+  await menu.selectOption(String(id));
+  await screenshot('record-payment');
+  await form({ label: 'Personal training', amount: 20 });
+  assert.equal(owner.state.payments[0].member, id);
+  console.log('PASS Record payment dropdown lists both members in order and saves the selected member');
   await click('[data-do^="receipt:"]');
   await click('[data-do^="refund:"]');
   await form({});
@@ -288,12 +338,24 @@ try {
     await action('tab:' + tab);
   console.log('PASS owner forms and reload persistence');
   await logout();
-  await login('alice');
-  await see('[data-account=accept]');
-  assert.equal(await page.locator('[data-account=createGym]').count(), 0);
-  await click('[data-account=accept]');
-  await form({ token: invite }, '#authForm');
+  await memberLogin(aliceId.toLowerCase());
+  assert.ok((await page.context().cookies()).some((c) => c.name.startsWith('repflow_') && c.httpOnly));
+  assert.equal(await page.locator('.starterNotice').count(), 1);
+  await page.reload();
   await see('main h1');
+  await go('My profile');
+  await action('password');
+  await form({ old: '0000', next: 'my-private-55', confirm: 'my-private-55' });
+  assert.equal(await page.locator('.starterNotice').count(), 0);
+  await logout();
+  await click('[data-account=member]');
+  await form({ memberId: aliceId, password: '0000' }, '#authForm');
+  await see('#authStatus.error');
+  await form({ memberId: aliceId, password: 'my-private-55' }, '#authForm');
+  await see('main h1');
+  console.log(
+    'PASS no email or Supabase member account, ID shown again, login, reload, change, logout and starter password rejected',
+  );
   await screenshot('member');
   await action('qr');
   await see('.qr');
@@ -327,9 +389,7 @@ try {
   await go('Attendance');
   await go('My membership');
   assert.equal(member.state.requests[0].amount, 53.1);
-  console.log(
-    'PASS member invitation, QR, profile, progress, booking, challenge, redemption and renewal request',
-  );
+  console.log('PASS member ID, QR, profile, progress, booking, challenge, redemption and renewal request');
   await logout();
   await login('owner');
   await go('Memberships');
@@ -359,16 +419,18 @@ try {
   await action('editMember');
   await page.locator('#editor [name=monthly_fee]').fill('5000');
   await screenshot('monthly-editor');
-  await form({ name: 'Paul Smith', email: 'paul@example.test', phone: '000007', monthly_fee: '5000' });
+  await form({ name: 'Paul Smith', phone: '000007', monthly_fee: '5000' });
+  const paulId = await getId();
   const paul = owner.state.members[0].id;
   await action('editMember');
   await form({
     name: 'Sam Abbott',
-    email: 'sam@example.test',
+
     phone: '000008',
     monthly_fee: '3000',
     fee: 'Cash',
   });
+  await getId();
   const sam = owner.state.members[0].id;
   assert.equal(owner.state.members[0].plan, null);
   assert.equal(owner.state.payments[0].amount, 3000);
@@ -386,10 +448,8 @@ try {
   await form({ monthly_fee: 3600 });
   assert.equal(owner.state.members[0].monthly_fee, 3600);
   await action('profile:' + paul);
-  await action('invite:member:' + paul);
-  await form({});
-  const paulToken = await page.locator('#inviteToken').inputValue();
-  await action('close');
+  await action('memberLogin:' + paul);
+  assert.equal(await getId(), paulId);
   await go('Payments');
   await page.locator('#filter').selectOption('Monthly dues');
   assert.match(await page.locator('main').innerText(), /Paul Smith/);
@@ -399,10 +459,7 @@ try {
   await go('Reports');
   await screenshot('monthly-reports');
   await logout();
-  await login('paul');
-  await click('[data-account=accept]');
-  await form({ token: paulToken }, '#authForm');
-  await see('main h1');
+  await memberLogin(paulId);
   await screenshot('monthly-dashboard');
   await go('My membership');
   assert.match(await page.locator('main').innerText(), /PKR 5,000/);
@@ -420,6 +477,15 @@ try {
   await see('main h1');
   const saved = owner.state.payments.length;
   await go('Members');
+  await action('profile:' + paul);
+  await action('memberLogin:' + paul);
+  await action('reissueMember:' + paul);
+  await form({});
+  const replaced = await getId();
+  assert.notEqual(replaced, paulId);
+  assert.equal(owner.state.payments.length, saved);
+  console.log('PASS owner can reissue a lost ID without changing the member or ledger');
+  await go('Members');
   await action('editMember');
   await see('#editor');
   config.activate = false;
@@ -433,6 +499,28 @@ try {
   await page.getByText('Try again').click();
   await see('main h1');
   assert.equal(owner.state.payments.length, saved);
+  await go('Members');
+  await action('editMember');
+  await form({ name: 'Paul Smith', phone: '987654', monthly_fee: '2300', first_due: later });
+  const otherPaulId = await getId();
+  const otherPaul = owner.state.members[0].id;
+  await go('Payments');
+  await action('payment');
+  const choices = await menu.locator('option').filter({ hasText: 'Paul Smith' }).allTextContents();
+  assert.deepEqual(choices, [
+    'Paul Smith · Phone ending 0007 · ID ending ' + replaced.slice(-4),
+    'Paul Smith · Phone ending 7654 · ID ending ' + otherPaulId.slice(-4),
+  ]);
+  await menu.selectOption({ label: choices[1] });
+  await form({ label: 'Towel rental', amount: '15' });
+  const recorded = owner.state.payments[0];
+  assert.equal(recorded.member, otherPaul);
+  await action('receipt:' + recorded.id);
+  await action('payment:' + recorded.id);
+  assert.equal(await menu.inputValue(), String(otherPaul));
+  await action('close');
+  console.log('PASS duplicate names show phone and ID endings. New and corrected payments select the right member.');
+  await go('Dashboard');
   config.activate = false;
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await page.getByRole('heading', { name: 'Access paused' }).waitFor();

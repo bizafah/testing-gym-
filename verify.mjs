@@ -24,6 +24,18 @@ export async function account(db, email, confirmed = true) {
   await db.query('insert into auth.users values($1,$2,case when $3 then now() end)', [id, email, confirmed]);
   return { id, email, state: null };
 }
+export async function memberCall(db, action, payload = {}, expected = null, token = null) {
+  return db.transaction(async (t) => {
+    await t.query('set local role anon');
+    const response = await t.query('select public.repflow_member_api($1,$2::jsonb,$3,$4) as result', [
+      action,
+      JSON.stringify(payload),
+      expected,
+      token,
+    ]);
+    return response.rows[0].result;
+  });
+}
 export async function call(
   db,
   who,
@@ -31,6 +43,17 @@ export async function call(
   payload = {},
   expected = who.state?.gym?.revision ?? null,
 ) {
+  if (who.memberPortal || action === 'login') {
+    const response = await memberCall(db, action, payload, expected, who.ticket);
+    if (response.code) throw Error(response.message);
+    if (response.sessionToken) {
+      who.memberPortal = true;
+      who.ticket = response.sessionToken;
+      delete response.sessionToken;
+    }
+    if (!response.unchanged) who.state = response;
+    return response;
+  }
   const state = await db.transaction(async (t) => {
     await t.query('set local role authenticated');
     await t.query("select set_config('request.jwt.claim.sub',$1,true)", [who.id]);
@@ -56,8 +79,8 @@ export async function verify(db) {
   }
   const buyer = await initialize(db);
   ok('setup runs twice');
-  const users = [buyer];
-  for (const name of ['alice', 'bob', 'coach', 'second', 'unconfirmed'])
+  const users = [buyer, { name: 'Alice' }, { name: 'Bob' }];
+  for (const name of ['coach', 'second', 'unconfirmed'])
     users.push(await account(db, name + '@example.test', name !== 'unconfirmed'));
   const [o, a, b, s, z, u] = users;
   const api = (person, action, payload, rev) => call(db, person, action, payload, rev);
@@ -158,8 +181,7 @@ export async function verify(db) {
   await owner('settings', { section: 'account', owner: 'JJ', email: o.email });
   ok('settings and plans persisted', o.state.gym.days === 20 && o.state.plans.length === 5);
   const newMember = (person, ref = '') => ({
-    email: person.email,
-    name: person.email.split('@')[0],
+    name: person.name,
     phone: '555',
     goal: 'fitness',
     fee: 'Pending',
@@ -172,7 +194,15 @@ export async function verify(db) {
     'member, fee and history committed together',
     o.state.payments[0].amount === 59 && o.state.changes[0].action === 'Joined',
   );
-  await deny('duplicate member rolls back referral', owner('member', newMember(a, ma.code)), /duplicate/);
+  await deny(
+    'invalid member rolls back referral',
+    owner('member', { ...newMember(a, ma.code), name: '' }),
+    /check constraint/,
+  );
+  ok(
+    'random member ID without email or Auth user',
+    ma.loginId.length === 16 && ma.starter && ma.email === undefined,
+  );
   ok('no partial writes after failure', (await sync(o)).referrals.length === 0);
   const mb = (await owner('member', newMember(b, ma.code))).members[0];
   await owner('reviewReferral', { id: o.state.referrals[0].id, status: 'Approved', value: 250, discount: 5 });
@@ -209,9 +239,9 @@ export async function verify(db) {
     'rejected referral gives no reward',
     o.state.referrals[0].points === 0 && o.state.members[0].code !== mb.code,
   );
-  const token = (await owner('invite', { member: ma.id })).invite;
-  await deny('invite bound to confirmed email', api(b, 'accept', { token }), /invite/);
-  await alice('accept', { token });
+  await deny('member invites are disabled', owner('invite', { member: ma.id }), /member ID/);
+  ok('independent member IDs', mb.loginId !== ma.loginId);
+  await alice('login', { memberId: ma.loginId, password: '0000' });
   ok(
     'only own profile, fees and rewards visible',
     a.state.members.length === 1 &&
@@ -294,7 +324,7 @@ export async function verify(db) {
   );
   await alice('booking', { id: lesson.id, status: 'Pending', member: mb.id });
   await access(o, 'booking', { id: lesson.id, member: ma.id, status: 'Approved' });
-  await api(b, 'accept', { token: (await owner('invite', { member: mb.id })).invite });
+  await api(b, 'login', { memberId: mb.loginId, password: '0000' });
   ok(
     'public capacity does not disclose roster',
     b.state.classes[0].booked === 1 &&
@@ -450,11 +480,15 @@ export async function verify(db) {
     'archive retains finances and revokes access',
     o.state.members.length === 1 &&
       o.state.payments.some((x) => x.member === ma.id) &&
-      (await sync(a)).role === 'new',
+      (await memberCall(db, 'load', {}, null, a.ticket)).code === 'MEMBER_SESSION',
   );
-  await deny('one-time invite cannot be reused', alice('accept', { token }), /invite/);
-  const person1 = await account(db, 'person1@example.test'),
-    person2 = await account(db, 'person2@example.test');
+  await deny(
+    'archived member cannot log back in',
+    alice('login', { memberId: ma.loginId, password: '0000' }),
+    /Check your member/,
+  );
+  const person1 = { name: 'Tom' },
+    person2 = { name: 'Kim' };
   const monthly = (user, amount) => ({
     ...newMember(user),
     plan: undefined,
@@ -502,8 +536,7 @@ export async function verify(db) {
   );
   await owner('collect', { id: forOne()[0].id, method: 'Cash' });
   ok('collection retains the cycle date', forOne()[0].monthly_due === d && forOne()[0].status === 'Paid');
-  const monthlyToken = (await owner('invite', { member: one.id })).invite;
-  const monthlyView = await api(person1, 'accept', { token: monthlyToken });
+  const monthlyView = await api(person1, 'login', { memberId: one.loginId, password: '0000' });
   ok(
     'monthly members see their own fee and ledger only',
     monthlyView.members.length === 1 &&
@@ -611,7 +644,8 @@ export async function verify(db) {
 }
 if (import.meta.url === (await import('node:url')).pathToFileURL(process.argv[1]).href) {
   const { PGlite } = await import('@electric-sql/pglite');
-  const db = new PGlite();
+  const { pgcrypto } = await import('@electric-sql/pglite/contrib/pgcrypto');
+  const db = new PGlite({ extensions: { pgcrypto } });
   try {
     await verify(db);
   } finally {

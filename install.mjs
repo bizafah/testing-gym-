@@ -1,8 +1,9 @@
 // The installer obtains the verified owner's ID once, before the website opens.
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { PGlite } from '@electric-sql/pglite';
 import assert from 'node:assert/strict';
 import { account, bootstrap, call, sql } from './verify.mjs';
-const db = new PGlite();
+const db = new PGlite({ extensions: { pgcrypto } });
 async function rejectInstall(reason) {
   await assert.rejects(db.exec(sql), reason);
   await db.exec('rollback');
