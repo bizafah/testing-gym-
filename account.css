@@ -1,0 +1,132 @@
+.authLayout {
+  display: grid;
+  grid-template-columns: 48% 1fr;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--surface);
+}
+.authPhoto {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: white;
+  background: var(--nav) center 40% / cover;
+  padding: clamp(34px, 5vw, 86px);
+}
+.authBrand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font:
+    800 1.85rem Manrope,
+    sans-serif;
+  letter-spacing: -1.4px;
+}
+.authCaption {
+  font:
+    800 clamp(30px, 3.65vw, 70px)/1.1 Manrope,
+    sans-serif;
+  letter-spacing: -0.05em;
+}
+.authCaption span {
+  color: var(--orange);
+}
+.authMain {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 54px 8%;
+  min-width: 0;
+}
+.authContent {
+  width: min(100%, 390px);
+  overflow-wrap: anywhere;
+}
+.authContent .authBrand {
+  display: none;
+}
+.authContent h1 {
+  margin-bottom: 10px;
+  font-size: clamp(30px, 3vw, 42px);
+  letter-spacing: -0.045em;
+}
+.authContent > p {
+  font-size: 1rem;
+}
+#authForm {
+  display: grid;
+  gap: 19px;
+  margin-top: 32px;
+}
+#authForm input {
+  min-height: 48px;
+  padding-inline: 15px;
+  font-size: 1rem;
+}
+#authForm .btn {
+  min-height: 48px;
+  font-size: 1rem;
+}
+#authForm .field {
+  font-weight: 600;
+  gap: 9px;
+}
+#authForm .field input {
+  font-weight: 400;
+}
+#authForm .link {
+  justify-self: end;
+  margin-top: -8px;
+}
+#authStatus {
+  margin: 0;
+}
+#authStatus:empty {
+  display: none;
+}
+.authFooter {
+  text-align: center;
+  font-size: 0.9rem;
+  color: var(--muted);
+  margin-top: 26px;
+}
+.authFooter .link {
+  margin-left: 4px;
+}
+.saving {
+  cursor: progress;
+}
+.saving #app,
+.saving dialog {
+  pointer-events: none;
+}
+.saving::after {
+  content: 'Saving…';
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  padding: 10px 15px;
+  border-radius: 8px;
+  background: var(--nav);
+  color: white;
+  z-index: 99;
+}
+@media (max-width: 760px) {
+  .authLayout {
+    grid-template-columns: 1fr;
+  }
+  .authPhoto {
+    display: none;
+  }
+  .authMain {
+    padding: 36px 7%;
+  }
+  .authContent .authBrand {
+    display: flex;
+    margin-bottom: 44px;
+    font-size: 1.5rem;
+  }
+  .authContent .authBrand img {
+    width: 34px;
+  }
+}
