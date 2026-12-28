@@ -4,5 +4,5 @@ export default {
   gymName: 'shoib gym',
   supabaseUrl: 'https://indrzriekygldjormkev.supabase.co',
   supabaseKey: 'sb_publishable_JGtQTAOcAj0pE1DT6lxUow_LcOZBfxJ',
-  activate: false,
+  activate: true,
 };
