@@ -2,7 +2,7 @@
 // Save and restart locally, or push to the production branch on Vercel.
 export default {
   gymName: 'Power Fitness',
-  supabaseUrl: 'https://YOUR_PROJECT_REF.supabase.co',
-  supabaseKey: 'sb_publishable_REPLACE_ME',
+  supabaseUrl: 'https://indrzriekygldjormkev.supabase.co',
+  supabaseKey: 'sb_publishable_JGtQTAOcAj0pE1DT6lxUow_LcOZBfxJ',
   activate: true,
 };
