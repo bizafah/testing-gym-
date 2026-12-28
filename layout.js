@@ -317,11 +317,13 @@ function toast(text) {
   toastTimer = setTimeout(() => ($('#toast').className = ''), 3600);
 }
 function closeModal() {
+  stopAttendanceCamera();
   if (dialog.open) dialog.close();
   dialog.innerHTML = '';
   modalSubmit = null;
 }
 function modal(title, body, wide = false) {
+  stopAttendanceCamera();
   modalSubmit = null;
   dialog.className = wide ? 'wide' : '';
   dialog.innerHTML =

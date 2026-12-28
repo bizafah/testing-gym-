@@ -90,16 +90,24 @@ async function rpc(action, payload = {}, revision = null, memberMode = memberSes
   if (!data) throw Error('No response from the gym database.');
   return data;
 }
+function requireCurrentDatabase(data) {
+  if (data.version !== 5)
+    throw Error(
+      'This app needs RepFlow 5. Run the new install.sql in this gym’s Supabase project and try again.',
+    );
+}
 function openMember(data) {
+  requireCurrentDatabase(data);
   if (data.role !== 'member' || !data.self) throw Error('Member sign-in failed.');
   clearWorkspace();
   memberSession = true;
   userId = 'member:' + data.self;
   authEmail = '';
   showState(data, true);
+  openScannedLink();
 }
 function showState(data, reset = false) {
-  if (data.version !== 4) throw Error('Install this gym’s current SQL file in its Supabase project first.');
+  requireCurrentDatabase(data);
   if (data.role === 'new') {
     maySetUp = data.canSetup === true;
     db = null;
@@ -114,6 +122,7 @@ function showState(data, reset = false) {
   role = data.role;
   SELF = data.self;
   today = data.today;
+  if (role !== 'member') pendingGymScan = '';
   if (role === 'staff') navs.staff = staffNavigation();
   if (role !== 'staff') refreshReminders();
   if (reset || !navItems().some(([n]) => n === page)) {
@@ -142,7 +151,7 @@ function signedOut(msg = '') {
   authEmail = userId = '';
   maySetUp = false;
   recoveryMode = false;
-  showAccount('signin', msg);
+  showAccount(pendingGymScan ? 'member' : 'signin', msg);
 }
 async function signOut() {
   if (memberSession) {
@@ -374,7 +383,9 @@ function showAccount(mode, notice = '', failed = false) {
     ],
     member: [
       'Member sign in',
-      'Use the Member ID provided by ' + project.gymName + '.',
+      pendingGymScan
+        ? 'Sign in to confirm your check-in at ' + project.gymName + '.'
+        : 'Use the Member ID provided by ' + project.gymName + '.',
       [
         [
           'memberId',
@@ -618,7 +629,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     const key = e.target.closest('[data-account]')?.dataset.account;
     if (!key || $('#authForm [type=submit]')?.disabled) return;
     if (key === 'logout') signOut();
-    else showAccount(key);
+    else {
+      if (key === 'signin') pendingGymScan = '';
+      showAccount(key);
+    }
   });
   try {
     project = await readSite();

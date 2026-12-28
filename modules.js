@@ -273,7 +273,6 @@ function profile(id, t = 'Overview') {
     btn('Edit', 'editMember:' + id, 'Pencil') +
       (isAdmin() ? btn('Message', 'compose:' + id, 'Mail') : '') +
       btn('Manage billing', 'managePlan:' + id, 'IdCard') +
-      btn('QR pass', 'qr:' + id, 'QrCode') +
       (isAdmin()
         ? btn('Member login', 'memberLogin:' + id, 'KeyRound') +
           ib('Archive member', 'Trash2', 'deleteMember:' + id)
@@ -763,11 +762,13 @@ function attendance() {
     header(
       'Attendance',
       owner()
-        ? btn('Scan QR', 'scan', 'ScanLine') + primary('Check in', 'checkin', 'LogIn')
-        : primary('My QR code', 'qr', 'QrCode'),
+        ? (db.gym.allowQR ? btn('Gym QR code', 'gymQR', 'QrCode') : '') +
+            primary('Check in', 'checkin', 'LogIn')
+        : memberAttendanceAction(),
     ) +
-    facts(stats) +
-    (!owner() ? section('Last seven days', weekBars(SELF)) : '') +
+    (owner()
+      ? facts(stats)
+      : '<div class="attendanceSummary">' + facts(stats) + '</div>' + attendanceCalendar()) +
     card(
       toolsRow(
         'Attendance log',
@@ -777,61 +778,12 @@ function attendance() {
     )
   );
 }
-function qr(id = SELF) {
-  if (!db.gym.allowQR) return toast('QR check-in is disabled in gym settings.');
-  const m = member(id),
-    qr = new QRCode(0, 1);
-  qr.addData('REPFLOW-' + m.id);
-  qr.make();
-  const n = qr.getModuleCount();
-  let squares = '';
-  for (let i = 0; i < n; i++)
-    for (let j = 0; j < n; j++) if (qr.isDark(i, j)) squares += 'M' + j + ' ' + i + 'h1v1h-1Z';
-  const visit = visits(id).find((x) => x.date === today && !x.end);
-  modal(
-    'Member pass',
-    '<div class="center"><div class="qr"><svg viewBox="-3 -3 ' +
-      (n + 6) +
-      ' ' +
-      (n + 6) +
-      '" shape-rendering="crispEdges"><path d="' +
-      squares +
-      '"/></svg></div><h3>' +
-      esc(m.name) +
-      '</h3>' +
-      note('REPFLOW-' + m.id + ' · ' + status(m)) +
-      note('Present this QR code at the front desk.') +
-      (can('Attendance')
-        ? primary(
-            visit ? 'Check out' : 'Check in',
-            visit ? 'checkout:' + visit.id : 'visit:' + m.id,
-            'ScanLine',
-          )
-        : '') +
-      '</div>',
-  );
-}
 function startVisit(id, start = clock()) {
   const m = member(id);
   if (!m || (!active(m) && !(m.state === 'Active' && days(today, m.expires) <= db.gym.grace)))
     return 'An active membership is required.';
   if (visits(id).some((v) => v.date === today && !v.end)) return 'Already checked in today. Check out first.';
   commit('checkin', { member: m.id, time: start }, m.name + ' checked in');
-}
-function scan() {
-  if (!db.gym.allowQR) return toast('QR check-in is disabled in gym settings.');
-  form(
-    'Scan QR code',
-    [
-      ['code', 'Member QR code', 'text', '', 'placeholder="REPFLOW-1001" autofocus', true],
-      note('Use a USB QR reader or enter the code shown on a member pass.'),
-    ],
-    'Check in',
-    (d) => {
-      const error = startVisit(d.code.toUpperCase().replace('REPFLOW-', ''));
-      if (error) throw Error(error);
-    },
-  );
 }
 function checkin() {
   form(
@@ -1503,17 +1455,9 @@ const managementActions = {
   assign: (id) => managePlan(0, id),
   plan: editPlan,
   requestPlan,
-  qr,
-  scan,
+  ...attendanceActions,
   checkin,
   checkout,
-  visit: (id) => {
-    const msg = startVisit(id);
-    if (msg) {
-      closeModal();
-      toast(msg);
-    }
-  },
   deleteMember(id) {
     const m = member(id);
     confirmBox(

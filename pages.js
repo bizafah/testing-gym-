@@ -25,6 +25,10 @@ export async function home(settings) {
 // Only these client files may be served. Configuration, SQL and tests stay private.
 export const assets = [
   'account.css',
+  'attendance.css',
+  'attendance.js',
+  'jsQR.js',
+  'JSQR-LICENSE.txt',
   'fonts.css',
   'styles.css',
   'backend.js',

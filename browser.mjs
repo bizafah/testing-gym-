@@ -265,6 +265,15 @@ try {
   assert.equal(await page.locator('#editor select[name=member]').inputValue(), String(id));
   await action('close');
   await go('Attendance');
+  await action('gymQR');
+  await see('#posterCode svg');
+  await screenshot('poster');
+  if (process.env.SHOTS)
+    await page.pdf({ path: process.env.SHOTS + '/poster.pdf', format: 'A4', printBackground: true });
+  const wall = await page.locator('#posterCode svg').evaluate((e) => e.outerHTML);
+  const gymLink = 'http://localhost:8000/#gym-checkin=' + owner.state.gym.attendanceKey;
+  assert.match(gymLink, /[0-9a-f-]{36}$/);
+  await action('close');
   await action('checkin');
   await form({ member: id, time: '07:00' });
   await click('[data-do^="checkout:"]');
@@ -357,9 +366,8 @@ try {
     'PASS no email or Supabase member account, ID shown again, login, reload, change, logout and starter password rejected',
   );
   await screenshot('member');
-  await action('qr');
-  await see('.qr');
-  assert.equal(await page.locator('#dialog [data-do^="visit:"]').count(), 0);
+  assert.equal(await page.locator('[data-do="qr"]').count(), 0);
+  await action('calendarDay:' + owner.state.today);
   await action('close');
   await go('My profile');
   await click('[data-do^="editMember:"]');
@@ -408,10 +416,13 @@ try {
   await see('#dialog[open] [data-do$=":Cancelled"]');
   await action('close');
   await go('Attendance');
-  await action('scan');
-  await form({ code: 'REPFLOW-' + id });
+  await action('gymQR');
+  assert.equal(await page.locator('#posterCode svg').evaluate((e) => e.outerHTML), wall);
+  await action('close');
+  await action('checkin');
+  await form({ member: id, time: '09:00' });
   await click('[data-do^="checkout:"]');
-  await form({});
+  await form({ time: '10:00' });
   await logout();
   console.log('PASS owner review and staff invitation, navigation and class approval');
   await login('owner');
@@ -430,7 +441,7 @@ try {
     monthly_fee: '3000',
     fee: 'Cash',
   });
-  await getId();
+  const samId = await getId();
   const sam = owner.state.members[0].id;
   assert.equal(owner.state.members[0].plan, null);
   assert.equal(owner.state.payments[0].amount, 3000);
@@ -459,7 +470,33 @@ try {
   await go('Reports');
   await screenshot('monthly-reports');
   await logout();
-  await memberLogin(paulId);
+  // Open a QR link in a new page without an existing member session.
+  await page.goto('about:blank');
+  await page.goto(gymLink);
+  await see('#authForm input[name=memberId]');
+  assert.equal(new URL(page.url()).hash, '');
+  await form({ memberId: paulId, password: '0000' }, '#authForm');
+  await see('#editor');
+  await screenshot('confirm');
+  await form({});
+  await see('.scanSuccess');
+  assert.equal(member.state.visits.length, 1);
+  assert.equal(member.state.attendanceStatus, 'recorded');
+  await action('close');
+  await see('.calDay.present[aria-current=date]');
+  await click('[data-do^="myCheckout:"]');
+  await form({});
+  assert.ok(member.state.visits[0].end);
+  await page.goto('about:blank');
+  await page.goto(gymLink);
+  await see('#editor');
+  await form({});
+  await see('.scanSuccess');
+  assert.equal(member.state.attendanceStatus, 'already');
+  assert.equal(member.state.visits.length, 1);
+  await action('close');
+  console.log('PASS phone camera link, sign-in, self check-out, repeated scan and calendar');
+  await go('Dashboard');
   await screenshot('monthly-dashboard');
   await go('My membership');
   assert.match(await page.locator('main').innerText(), /PKR 5,000/);
@@ -472,6 +509,90 @@ try {
   await logout();
   console.log(
     'PASS two personalized monthly fees, changes, collection, reports and private monthly member portal',
+  );
+  // Seed a previous month and a mix of attended days and rest days.
+  await sql.query('update repflow.members set joined=$2::date-50 where id=$1', [sam, owner.state.today]);
+  await sql.query(
+    `insert into repflow.visits(gym,member,date,start,"end")
+    select m.gym,m.id,$2::date-j,time '09:00',time '10:30' from repflow.members m,
+    generate_series(1,50) j where m.id=$1 and j%7 in (1,3,4,6)`,
+    [sam, owner.state.today],
+  );
+  await memberLogin(samId);
+  const historyCount = member.state.visits.length;
+  await go('Attendance');
+  await see('.calDay.waiting');
+  await action('calendarMonth:-1');
+  await see('.calDay.absent');
+  await see('.calDay.present');
+  await click('.calDay.present');
+  await see('#dialog[open] .line');
+  await action('close');
+  await screenshot('past-month');
+  await action('calendarMonth:0');
+  await page.evaluate(() =>
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      configurable: true,
+      value: async () => {
+        throw new DOMException('No', 'NotAllowedError');
+      },
+    }),
+  );
+  await action('scanGym');
+  await see('.cameraHelp');
+  await action('close');
+  assert.equal(member.state.visits.length, historyCount);
+  console.log('PASS calendar navigation, visit details, red no-visit days, neutral today and denied camera');
+  // Feed the poster pixels through a live synthetic camera stream. The shipped decoder reads each frame.
+  await page.setViewportSize({ width: 375, height: 780 });
+  await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().right <= 1);
+  await page.evaluate(async (svg) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 720;
+    const img = new Image();
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    await img.decode();
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, 720, 720);
+    ctx.drawImage(img, 50, 50, 620, 620);
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+      configurable: true,
+      value: async () => {
+        window.testStream = canvas.captureStream(10);
+        setTimeout(() => ctx.drawImage(img, 50, 50, 620, 620), 120);
+        return window.testStream;
+      },
+    });
+  }, wall);
+  await action('scanGym');
+  await see('#editor');
+  assert.equal(await page.evaluate(() => window.testStream.getTracks()[0].readyState), 'ended');
+  await form({});
+  await see('.scanSuccess');
+  assert.equal(member.state.visits[0].member, sam);
+  assert.equal(member.state.visits.length, historyCount + 1);
+  await action('close');
+
+  await page.waitForFunction(() => document.querySelector('aside').getBoundingClientRect().right <= 1);
+  await screenshot('calendar-mobile');
+  assert.equal(
+    await page.locator('.calDay.present').count(),
+    member.state.visits.filter((v) => v.date.slice(0, 7) === member.state.today.slice(0, 7)).length,
+  );
+  await action('calendarMonth:-1');
+  await screenshot('past-month-mobile');
+  await action('calendarMonth:0');
+  await action('glass');
+  await screenshot('dark-mobile');
+  await action('glass');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await see('.calDay.present[aria-current=date]');
+  await page.setViewportSize({ width: 1366, height: 840 });
+  await screenshot('calendar');
+  await logout();
+  console.log(
+    'PASS signed-in member scans the actual poster image through a camera stream and the camera stops',
   );
   await login('owner');
   await see('main h1');
@@ -519,7 +640,16 @@ try {
   await action('payment:' + recorded.id);
   assert.equal(await menu.inputValue(), String(otherPaul));
   await action('close');
-  console.log('PASS duplicate names show phone and ID endings. New and corrected payments select the right member.');
+  console.log(
+    'PASS duplicate names show phone and ID endings. New and corrected payments select the right member.',
+  );
+  await go('Attendance');
+  await action('gymQR');
+  await action('rotateGymQR');
+  await form({});
+  await see('#posterCode svg');
+  assert.notEqual(await page.locator('#posterCode svg').evaluate((e) => e.outerHTML), wall);
+  await action('close');
   await go('Dashboard');
   config.activate = false;
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));

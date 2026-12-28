@@ -411,7 +411,7 @@ function personal() {
     work = workout(SELF),
     activeChallenge = db.challenges.find((c) => c.until >= today && related(c.participants, SELF).length);
   return (
-    header('Dashboard', primary('My QR code', 'qr', 'QrCode')) +
+    header('Dashboard', memberAttendanceAction()) +
     welcome() +
     grid(
       [

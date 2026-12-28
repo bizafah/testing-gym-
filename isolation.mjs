@@ -43,6 +43,10 @@ try {
       /Check your member/i,
     );
     const portal = await call(db, member, 'login', { memberId: token, password: '0000' });
+    await assert.rejects(
+      call(db, member, 'qrCheckin', { code: other.buyer.state.gym.attendanceKey }),
+      /invalid or has been replaced/,
+    );
     assert.equal(portal.gym.name, name);
     assert.equal(portal.payments.length, 1);
     assert.equal(portal.payments[0].amount, amount);

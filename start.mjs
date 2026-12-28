@@ -8,7 +8,7 @@ import { readSettings } from './settings.js';
 import { home, site, assets } from './pages.js';
 const settings = readSettings(config);
 const index = await home(settings);
-const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
+const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.txt': 'text/plain' };
 const url = 'http://127.0.0.1:8000/';
 const server = createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store, max-age=0');

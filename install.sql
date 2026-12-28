@@ -1,4 +1,4 @@
--- RepFlow 4. Run once in the SQL Editor of this gym's Supabase project.
+-- RepFlow 5. Run once in the SQL Editor of this gym's Supabase project.
 -- Fresh project: first manually create and confirm the owner's account in
 -- Authentication > Users. Verify that it is the ONLY user before running this file.
 -- Existing installation: preserve the linked owner and existing gym records.
@@ -276,6 +276,8 @@ create unique index if not exists monthly_fee_once on repflow.payments(gym,membe
 create index if not exists monthly_pending_dates on repflow.members(gym,next_due)
  where not archived and state='Active' and next_due is not null;
 
+-- A single random key per gym. Reinstalling preserves printed codes.
+alter table repflow.gyms add column if not exists attendance_key uuid not null default gen_random_uuid();
 -- Separate member access from owner/staff Auth and from public check-in numbers.
 create schema if not exists extensions;
 create extension if not exists pgcrypto with schema extensions;
@@ -371,7 +373,10 @@ declare
  result jsonb; k text;
 begin
  select jsonb_build_object(
-   'version',4, 'gym', case when boss then to_jsonb(x) else to_jsonb(x)-'owner'-'photo' end,
+   'version',5, 'gym',
+     (case when boss then to_jsonb(x) else to_jsonb(x)-'owner'-'photo' end - 'attendance_key') ||
+     case when x."allowQR" and (boss or 'Attendance'=any(rights))
+          then jsonb_build_object('attendanceKey',x.attendance_key) else '{}'::jsonb end,
    'role',a.role,'self',me,'staffId',a.staff,'permissions',rights,'today',d,
    'rules',(select to_jsonb(t)-'gym' from rules t where gym=g),
    'plans',(select jsonb_agg(to_jsonb(t)-'gym' order by id) from plans t where gym=g),
@@ -611,6 +616,11 @@ begin
  end if;
  if op in ('payment','expense','metric') and dt>d then raise exception 'Choose a date up to today.'; end if;
  case op
+ when 'rotateAttendance' then
+   if a.role<>'owner' then raise exception 'Access denied.'; end if;
+   update gyms set attendance_key=gen_random_uuid() where id=g and "allowQR";
+   if not found then raise exception 'QR check-in is disabled.'; end if;
+   ev:='Replaced gym QR code'; needed:='Attendance';
  when 'reissueMember' then
    if a.role<>'owner' or mid is null then raise exception 'Access denied.'; end if;
    update member_access set login_id=new_member_id(),pass_hash=null,session_digest=null,expires_at=null,
@@ -928,7 +938,7 @@ begin
  if mail is null then raise exception 'Confirm your email before signing in.'; end if;
  select gym into g from repflow.accounts where uid=u;
  if not found then
-   if op='load' then return jsonb_build_object('role','new','version',4,'canSetup',
+   if op='load' then return jsonb_build_object('role','new','version',5,'canSetup',
        exists(select from repflow.installation where owner_uid=u) and not exists(select from repflow.gyms)); end if;
    if op='createGym' then
      perform 1 from repflow.installation where owner_uid=u for update;
@@ -984,6 +994,7 @@ create or replace function repflow.member_portal(op text,b jsonb,expected bigint
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare
  k repflow.member_access; a repflow.accounts; g bigint; rev bigint; zone text; d date;
+ visit_time time; event_name text; scan_result text;
  handle text; digest bytea; secret text; pass text; replacement text; valid boolean;
  invalid_login constant jsonb:='{"code":"MEMBER_LOGIN","message":"Check your member ID and password or ask the gym for help."}';
  expired constant jsonb:='{"code":"MEMBER_SESSION","message":"Your session has ended. Sign in again."}';
@@ -1050,7 +1061,35 @@ begin
  d:=current_date;
  if repflow.accrue(g,d)>0 then rev:=rev+1; end if;
  if op='poll' and rev=expected then return jsonb_build_object('unchanged',true,'today',d); end if;
- if op='read' then
+ -- The gym and member rows are locked above. Read the current database time in the
+ -- gym's time zone. A scan never accepts a member, day or time supplied by the phone.
+ -- Independent arrivals can share a revision because no fetched record is overwritten.
+ if op in ('qrCheckin','selfCheckout') then
+   visit_time:=date_trunc('minute',localtimestamp)::time;
+   if op='qrCheckin' then
+     if not exists(select from repflow.gyms where id=g and "allowQR") then
+       raise exception 'QR check-in is disabled. Ask the front desk for help.';
+     end if;
+     if not exists(select from repflow.gyms where id=g and attendance_key::text=b->>'code') then
+       raise exception 'This QR code is invalid or has been replaced. Scan the current gym code.';
+     end if;
+     if exists(select from repflow.visits where gym=g and member=k.member and date=d) then
+       return repflow.snapshot(a,'{}',d)||jsonb_build_object('attendanceStatus','already');
+     end if;
+     perform repflow.check_in(g,k.member,d,visit_time);
+     event_name:='QR check-in'; scan_result:='recorded';
+   else
+     update repflow.visits set "end"=visit_time
+       where gym=g and member=k.member and date=d and id::text=b->>'visit'
+         and "end" is null and start<=visit_time;
+     if not found then raise exception 'No matching open visit for today. Refresh or ask the front desk.'; end if;
+     event_name:='Member check-out'; scan_result:='checkedOut';
+   end if;
+   insert into repflow.activity(gym,member,date,time,action,area)
+     values(g,k.member,d,to_char(visit_time,'HH24:MI'),event_name,'Attendance');
+   update repflow.gyms set revision=revision+1 where id=g;
+   return repflow.snapshot(a,'{}',d)||jsonb_build_object('attendanceStatus',scan_result);
+ elsif op='read' then
    update repflow.member_access set read_items=array(
      select distinct item from (
        select unnest(k.read_items) item union all
@@ -1095,7 +1134,7 @@ notify pgrst,'reload schema';
 commit;
 
 -- A successful run returns 27 tables, 27 RLS-enabled tables, true, false.
-select (select owner_email from repflow.installation) as gym_owner,
+select 5 as repflow_version, (select owner_email from repflow.installation) as gym_owner,
        exists(select from pg_catalog.pg_extension where extname='pg_cron') as cron_enabled,
        count(*) as repflow_tables,
        count(*) filter(where rowsecurity) as rls_enabled,

@@ -1,17 +1,18 @@
-# RepFlow 4
+# RepFlow 5 · Gym QR attendance
 
 One gym uses one Supabase project, one private GitHub repository and one Vercel project. The gym owner and invited staff keep their email and password sign-in. Members use a Member ID and a password. The app uses Supabase PostgreSQL for records and member sessions.
 
-## Update your existing RepFlow 3 gym
+## Update an existing RepFlow 4 or 3 gym
 
 1. Back up your database and keep a copy of your working repository, especially `config.js`. Choose a quiet time to update the database and website together. Ask anyone using the old member login to sign out.
 2. Extract the ZIP. Copy your working `config.js` into the extracted files, replacing the example. Keep the same gym name, project URL, publishable key and activation setting.
 3. In the **same gym's Supabase project**, open **SQL Editor → New query**, paste the entire new `install.sql` and run it once. Keep the existing owner and Auth users. The separate SQL download is an identical copy, so only run one of them.
 4. Check the result below. If the owner or project is unexpected, stop and verify the project before deploying.
 5. Replace the previous RepFlow files in your repository with the extracted files. Keep `index.html`, `config.js`, `vercel.json`, `package.json` and the other files at the root. The only source subfolder is `api/`, containing `gym.js`. Remove the old RepFlow source folders from the new version. Keep unrelated repository files. Push to the production branch and wait for the Vercel deployment to finish. The Vercel root must be the repository root.
-6. Reload the website, use **Owner / Staff** and your existing login, then open **Members → View → Member login**. Give each member their new ID privately. Old member email logins and invitation codes no longer grant member access.
+6. Reload the website and sign in under **Owner / Staff**. Open **Attendance → Gym QR code** on your live website. If the button is missing, check **Settings → Attendance settings → Allow QR check-in**.
+7. Existing RepFlow 4 members keep their IDs and passwords. If upgrading from RepFlow 3, give members their new IDs privately from **Members → View → Member login**. Old member email logins and invitations no longer work for member access.
 
-The installer gives every nonarchived member an ID. It keeps existing gym data, member records, attendance, payments and prior emails. Only active members can sign in. Running this installer again preserves the new IDs and changed passwords. A combined database with several gyms needs a separate migration.
+The installer creates missing IDs for nonarchived members. It keeps existing gym data, member records, attendance, payments and prior emails. Only active members can sign in. Running this installer again preserves the new IDs and changed passwords. A combined database with several gyms needs a separate migration.
 
 ## Start a new gym
 
@@ -36,6 +37,7 @@ The installer gives every nonarchived member an ID. It keeps existing gym data, 
 
 | Column | Expected value |
 | --- | --- |
+| repflow_version | 5 |
 | gym_owner | The linked gym owner's email |
 | repflow_tables | 27 |
 | rls_enabled | 27 |
@@ -48,12 +50,42 @@ The access columns check the owner and staff function. The separate member funct
 ## Give a member access
 
 1. As the owner, open **Members → Add member**. Enter the member's name, phone and billing details. Choose a personal monthly fee and first due date, or choose a fixed-term plan. Member email is unnecessary.
-2. Save the member. Select **Copy ID** and privately give the member their ID and starting password `0000`. The login ID is different from the check-in QR number and referral code.
+2. Save the member. Select **Copy ID** and privately give the member their ID and starting password `0000`. The login ID is separate from the gym QR and referral code.
 3. The member opens the gym's website, selects **Member** and enters the ID and password. Spaces, hyphens and letter case do not affect the ID. No member sign-up, email verification or Supabase Auth account is required.
 4. Ask the member to use **My profile → Change password** immediately. The change is optional. Anyone with the full ID can sign in using the shared starting password until it is changed. Personal passwords must have at least 8 characters and fit within 72 bytes.
 5. To find the ID later, open **Members → View → Member login**. If a member forgot their password or exposed their ID, first verify their identity. Use **Reissue ID** to disable the previous ID, end the session and give them a new ID with `0000`. This keeps the same member, payments and attendance. The owner cannot read a personal password.
 
 Five incorrect password attempts lock the login for 15 minutes. A member session lasts up to 12 hours. Signing in on a second device replaces the first session. Signing out or deactivating the member ends the session. Staff use **Invite** on their staff record and the existing email process.
+
+## Display the gym QR code
+
+1. Open the **live production HTTPS address** you want members to keep using. Check the host name below the QR. A localhost or preview address on the printout can prevent members from reaching your site.
+2. Open **Attendance → Gym QR code**. Leave it visible on the owner screen or select **Print poster** for the wall. You can also use **Save QR** for a separate SVG. The white margin around the black squares helps the camera read the code.
+3. Test the poster with one member. The same code serves the whole gym. You can open it again or rerun the installer without replacing it. The signed-in member's account identifies who checks in. Retire old personal QR passes.
+4. **Replace QR code** is an owner-only action for a lost or shared poster. Confirming invalidates all previous copies. Print the new one. If you change the production domain, display and print the code from the new domain.
+
+Anyone with a photo of a static QR can open it remotely. Treat each scan as a member reporting their visit. The code cannot verify physical presence. Keep the owner device under staff control while displaying the poster. No camera images are sent to the server.
+
+### Member check-in
+
+- Use the phone's regular camera, scan the poster, open the link and sign in as a member if prompted. Check the displayed name and tap **Check in**.
+- Alternatively, sign in on the gym site and tap **Scan gym QR** from the dashboard or **Attendance**. Allow camera access, center the gym QR inside the frame, then confirm **Check in**. The scanner processes frames locally and stops when dismissed or after reading a gym code.
+- Members can choose **Check out** on leaving. The first visit marks the calendar and awards any configured attendance points. Additional scans of the same day do not create another visit, even after checkout. The gym owner or authorized staff can record a separate return visit manually.
+- For a member without a camera, use **Attendance → Check in** at the desk. Select the person, check the time and save. To switch off scanning temporarily, use **Settings → Attendance settings**. The existing QR works again when you switch it back on.
+- The database checks the session, gym code, setting and membership eligibility. It records the date and time using the gym's configured time zone. An owner or staff member viewing the log may need to refresh to see a new visit immediately.
+
+### Member calendar
+
+Open **Attendance** and use the arrows to browse months. Tap a colored date to see check-in and check-out times. The daily, weekly and monthly log below remains available.
+
+| Mark | Meaning |
+| --- | --- |
+| Green check | At least one visit was recorded that day |
+| Red dash | A past date with no visit on record, including rest days |
+| Gray | Future days, dates before joining, dates beyond the current plan and grace period, or today before check-in |
+| Orange outline | Today in the gym's time zone |
+
+The calendar reflects recorded visits. It does not assume a weekly class schedule or exclude gym holidays.
 
 ## Record payments
 
@@ -78,4 +110,4 @@ Set `activate: false` to pause, or `activate: true` to restore. Save the boolean
 
 A paused build shows **Access paused** and the app's API rejects requests. This setting applies to that deployment only. Protect old and preview URLs and retire older copies. The Supabase project, its direct API, Auth users, stored records and scheduled jobs remain independent of the switch.
 
-See [RESULTS.md](RESULTS.md) for local tests and [SUPABASE-LICENSE.txt](SUPABASE-LICENSE.txt) for the bundled client's license.
+See [RESULTS.md](RESULTS.md) for test coverage. The app bundles the [Supabase client](SUPABASE-LICENSE.txt) and the [jsQR 1.4.0 decoder](JSQR-LICENSE.txt) under their respective licenses.

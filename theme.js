@@ -121,7 +121,7 @@ function go(name, opts = {}) {
   filter = opts.filter || '';
   pageNum = 0;
   attDate = today;
-  attRange = opts.range || 'Daily';
+  attRange = opts.range || (name === 'Attendance' && role === 'member' ? 'Monthly' : 'Daily');
   profileTab = '';
   closeModal();
   baseActions.hideNav();
